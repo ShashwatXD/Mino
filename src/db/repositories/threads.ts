@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import type { ChatListItem, RecentChat } from "../../domain/turn.ts";
+import { type ChatListItem, type RecentChat, SETTLED_SQL } from "../../domain/turn.ts";
 
 const FIRST_AND_LAST = `SELECT thread_id, MIN(id) AS first_id, MAX(created_at) AS last_at FROM turns`;
 
@@ -26,7 +26,7 @@ export class ThreadRepository {
     const rows = this.db
       .prepare(
         `SELECT t.thread_id, COALESCE(c.title, t.user_text) AS title, m.last_at, s.text AS summary FROM turns t
-         JOIN (${FIRST_AND_LAST} WHERE status IN ('ok', 'interrupted') GROUP BY thread_id) m ON t.id = m.first_id
+         JOIN (${FIRST_AND_LAST} WHERE ${SETTLED_SQL} GROUP BY thread_id) m ON t.id = m.first_id
          LEFT JOIN chat_titles c ON c.thread_id = t.thread_id
          LEFT JOIN chat_summaries s ON s.thread_id = t.thread_id
          WHERE t.thread_id != ? ORDER BY m.last_at DESC LIMIT ?`,

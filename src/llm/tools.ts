@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { GUARD } from "../config/guardrails.ts";
 import type { HistoryQuery } from "../domain/turn.ts";
+import { STATUS } from "./status.ts";
 import type { TurnOptions } from "./types.ts";
 
 export const HISTORY_TOOL = {
@@ -48,7 +49,7 @@ export function runHistoryTool(options: TurnOptions, raw: unknown, round: number
     chatId: chat_id ?? undefined,
     page: page ?? undefined,
   };
-  options.emit({ type: "status", text: "Checking past chats" });
+  options.emit({ type: "status", text: STATUS.checkingHistory });
   return options.searchHistory(request);
 }
 

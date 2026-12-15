@@ -6,7 +6,7 @@ export interface Span {
   startMs: number;
   durationMs: number;
   attributes: Record<string, SpanValue>;
-  /** Everything about the step, shown under "Show more details": a model call's full request and response, or a tool's full input and output. */
+  /** The step's full payload for the traces inspector: a model call's request and response, or a tool's input and output. */
   detail?: SpanDetail;
 }
 

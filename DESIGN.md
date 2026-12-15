@@ -68,7 +68,7 @@ The overview tells the model what exists. The tool returns what was actually sai
 - **A reply belongs to the server, not the tab.** Refresh, switch tabs or lose the network, and the answer resumes without repeating a word.
 - **Spending has hard edges.** Every reply has output, web search, history lookup and time caps. A daily budget stops requests before any model is called.
 
-The code is layered: `http` → `services` → `context` → `memory` · `llm` → `db/repositories`. Each layer imports only those below it. The page's scripts are strict TypeScript too; Node strips their types on request, so there is still no build step. 175 tests cover history search, compaction, the tool loop on all three engines, temporary chats, traces, streaming and spending. Every reply is traced at `/traces`, and `npm run eval` writes the [eval report](evals/REPORT.md).
+The code is layered: `http` → `services` → `context` → `memory` · `llm` → `db/repositories`. Each layer imports only those below it. The ReAct loop lives once, in `src/llm/agent.ts`; each engine only says how to send a round, read its stream and feed tool results back. The page's scripts are strict TypeScript too; Node strips their types on request, so there is still no build step. 175 tests cover history search, compaction, the tool loop on all three engines, temporary chats, traces, streaming and spending. Every reply is traced at `/traces`, and `npm run eval` writes the [eval report](evals/REPORT.md).
 
 ## How it scales
 

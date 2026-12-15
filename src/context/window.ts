@@ -3,13 +3,7 @@ import type { Turn } from "../domain/turn.ts";
 import { SYSTEM_PROMPT } from "../llm/prompt.ts";
 import { HISTORY_TOOL } from "../llm/tools.ts";
 import type { ExternalTool } from "../llm/types.ts";
-
-/**
- * About four characters a token for English prose. Code and other scripts run denser, which the
- * reserve absorbs. Providers count exact tokens only after a request is sent, and the decision to
- * compact has to be made before it, the same way on every engine.
- */
-export const tokensOf = (chars: number) => Math.ceil(chars / 4);
+import { tokensOf } from "../text/tokens.ts";
 
 export const turnTokens = (t: Turn) => tokensOf(t.userText.length + t.assistantText.length);
 

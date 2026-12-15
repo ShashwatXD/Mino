@@ -15,6 +15,8 @@ export interface Usage {
   searches: number;
 }
 
+export const emptyUsage = (model: string): Usage => ({ model, inputTokens: 0, outputTokens: 0, searches: 0 });
+
 export interface TurnResult {
   text: string;
   sources: Source[];

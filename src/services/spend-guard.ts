@@ -29,9 +29,6 @@ export function costOf(usage: Usage): number {
   return (usage.inputTokens * input + usage.outputTokens * output) / 1_000_000 + usage.searches * COST_PER_SEARCH;
 }
 
-/** Rough token count for replies that ended before the provider reported usage. */
-export const estimateTokens = (chars: number) => Math.ceil(chars / 4);
-
 export class SpendGuard {
   private recent: number[] = [];
 

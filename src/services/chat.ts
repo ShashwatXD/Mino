@@ -3,25 +3,33 @@ import type { ChatRequest } from "../config/config.ts";
 import { GUARD } from "../config/guardrails.ts";
 import { buildContext } from "../context/build.ts";
 import { compactChat } from "../context/compact.ts";
+import { type Compact, planPrompt, type PromptPlan, promptBudget } from "../context/plan.ts";
 import { updateChatSummary } from "../context/summary.ts";
 import { nameChat } from "../context/title.ts";
-import { compactAt, measurePrompt, splitForCompaction } from "../context/window.ts";
+import { compactAt, measurePrompt } from "../context/window.ts";
 import type { Repositories } from "../db/repositories/index.ts";
-import type { Source, Turn, TurnStatus } from "../domain/turn.ts";
-import type { Helpers } from "../llm/small/index.ts";
+import { isSettled, type Source, type Turn, type TurnStatus } from "../domain/turn.ts";
 import type { LlmCallRecord } from "../llm/call-record.ts";
+import type { Completion } from "../llm/small/completer.ts";
+import type { Helpers } from "../llm/small/index.ts";
+import { STATUS } from "../llm/status.ts";
 import type { AgentEvent, ExternalTool, TurnOptions, TurnResult } from "../llm/types.ts";
 import { extractFacts } from "../memory/facts.ts";
-import { fitHistory } from "../memory/history.ts";
 import { searchHistory } from "../memory/search.ts";
 import type { Run, RunRegistry } from "../streaming/runs.ts";
-import { safeTimeZone } from "../text/time.ts";
+import { elapsedMs, safeTimeZone } from "../text/time.ts";
+import { tokensOf } from "../text/tokens.ts";
 import { friendlyError, NoEngineError } from "./errors.ts";
-import { estimateTokens, type SpendGuard } from "./spend-guard.ts";
+import type { SpendGuard } from "./spend-guard.ts";
 import type { TemporaryChats } from "./temporary-chats.ts";
 import { TraceRecorder } from "./tracer.ts";
 
 const DRAFT_DEBOUNCE_MS = 400;
+const UNKNOWN_MODEL = "unknown";
+const MESSAGES = {
+  busy: "A reply is already in progress in this chat.",
+  timedOut: "This reply took too long and was stopped.",
+} as const;
 
 export interface ChatDeps {
   store: Repositories;
@@ -47,11 +55,20 @@ interface TurnRecord {
   finish(result: { assistantText: string; sources: Source[]; queries: string[]; status: TurnStatus }): void;
 }
 
+interface ReplyInput {
+  history: Turn[];
+  userText: string;
+  tz: string;
+  now: number;
+  temporary: boolean;
+  thinkMore: boolean;
+}
+
 /** Admits a message, records it, and starts its reply in the background. */
 export function startChat(deps: ChatDeps, runs: RunRegistry, temporaryChats: TemporaryChats, request: ChatRequest): StartResult {
   const threadId = request.threadId ?? randomUUID();
   const run = runs.start(threadId);
-  if (!run) return { status: 409, message: "A reply is already in progress in this chat." };
+  if (!run) return { status: 409, message: MESSAGES.busy };
   const refused = deps.guard?.admit(runs.count - 1);
   if (refused) {
     runs.finish(run);
@@ -59,38 +76,41 @@ export function startChat(deps: ChatDeps, runs: RunRegistry, temporaryChats: Tem
   }
 
   const userText = request.message;
-  const tz = safeTimeZone(request.timezone);
-  const now = (deps.now ?? Date.now)();
+  const now = clock(deps);
   const temporary = request.incognito === true;
-  const settled = (t: Turn) => t.status === "ok" || t.status === "interrupted";
+  const history = chatHistory(deps.store, temporaryChats, threadId, temporary, now);
+  const input: ReplyInput = { history, userText, tz: safeTimeZone(request.timezone), now, temporary, thinkMore: request.thinkMore === true };
 
   if (temporary) {
-    const history = temporaryChats.turns(threadId, now).filter(settled);
-    const record: TurnRecord = {
+    reply(deps, runs, run, {
       draft: () => {},
       finish: (result) => {
         if (result.status !== "failed") temporaryChats.add(threadId, { createdAt: now, userText, ...result });
       },
-    };
-    reply(deps, runs, run, record, { history, userText, tz, now, temporary, thinkMore: request.thinkMore === true });
+    }, input);
     return { run };
   }
 
   for (const fact of extractFacts(userText)) deps.store.facts.save(fact.key, fact.value, now);
-  const history = chatSince(deps.store, threadId);
   const turnId = deps.store.turns.begin(threadId, now, userText);
-  const record: TurnRecord = {
+  reply(deps, runs, run, {
     draft: (text) => deps.store.turns.updateDraft(turnId, text),
     finish: (result) => deps.store.turns.finish(turnId, result),
-  };
-  reply(deps, runs, run, record, { history, userText, tz, now, temporary, thinkMore: request.thinkMore === true });
+  }, input);
   return { run };
 }
 
-/** What a saved chat sends word for word: every settled turn since its last compaction. */
-function chatSince(store: Repositories, threadId: string): Turn[] {
+const clock = (deps: ChatDeps) => (deps.now ?? Date.now)();
+const modelOf = (deps: ChatDeps) => deps.currentModel?.() ?? UNKNOWN_MODEL;
+
+/** The turns a chat sends word for word: a saved chat's turns since its last compaction, or a temporary chat's turns. */
+function chatHistory(store: Repositories, temporaryChats: TemporaryChats, threadId: string, temporary: boolean, now: number): Turn[] {
+  if (temporary) return temporaryChats.turns(threadId, now).filter(isSettled);
   return store.turns.since(threadId, store.compactions.get(threadId)?.throughTurnId ?? 0, GUARD.historyTurns);
 }
+
+/** Connected tools reach personal data, so a temporary chat gets none, like it gets no history tool. */
+const toolsFor = (deps: ChatDeps, temporary: boolean): ExternalTool[] => (temporary ? [] : (deps.tools?.list() ?? []));
 
 /** How full a chat's context is: the estimated first request of its next reply, before the message is typed. */
 export interface ContextUsage {
@@ -104,13 +124,12 @@ export interface ContextUsage {
 }
 
 export function contextUsage(deps: ChatDeps, temporaryChats: TemporaryChats, input: { threadId: string | null; temporary: boolean; tz: string }): ContextUsage {
-  const now = (deps.now ?? Date.now)();
-  const tz = safeTimeZone(input.tz);
+  const { temporary } = input;
+  const now = clock(deps);
   const threadId = input.threadId ?? "";
-  const settled = (t: Turn) => t.status === "ok" || t.status === "interrupted";
-  const history = !input.threadId ? [] : input.temporary ? temporaryChats.turns(threadId, now).filter(settled) : chatSince(deps.store, threadId);
-  const { context } = buildContext({ store: deps.store, text: "", temporary: input.temporary, now, tz, threadId, history });
-  const size = measurePrompt({ context, history, userText: "", tools: input.temporary ? [] : (deps.tools?.list() ?? []), historyTool: !input.temporary });
+  const history = threadId ? chatHistory(deps.store, temporaryChats, threadId, temporary, now) : [];
+  const { context } = buildContext({ store: deps.store, text: "", temporary, now, tz: safeTimeZone(input.tz), threadId, history });
+  const size = measurePrompt({ context, history, userText: "", tools: toolsFor(deps, temporary), historyTool: !temporary });
   return {
     usedTokens: size.total,
     compactAtTokens: compactAt(),
@@ -118,44 +137,40 @@ export function contextUsage(deps: ChatDeps, temporaryChats: TemporaryChats, inp
     reserveTokens: GUARD.contextReserveTokens,
     parts: { system: size.system, tools: size.tools, context: size.context, history: size.history },
     turns: history.length,
-    compactions: input.temporary || !input.threadId ? 0 : (deps.store.compactions.get(threadId)?.count ?? 0),
+    compactions: temporary || !threadId ? 0 : (deps.store.compactions.get(threadId)?.count ?? 0),
   };
 }
 
-function reply(deps: ChatDeps, runs: RunRegistry, run: Run, record: TurnRecord, input: { history: Turn[]; userText: string; tz: string; now: number; temporary: boolean; thinkMore: boolean }): void {
+/** A failed small-model call carries its record on the error, so the trace still shows it. */
+const recordOf = (err: unknown): LlmCallRecord | undefined => (err as { record?: LlmCallRecord } | null)?.record;
+
+/** Charges a small-model call and adds it to the reply's trace. */
+function countSmallCall(deps: ChatDeps, trace: TraceRecorder | null, completion: Completion): void {
+  deps.guard?.record(completion.usage);
+  trace?.smallModel(completion.usage);
+  if (completion.record) trace?.llmCall(completion.record);
+}
+
+function reply(deps: ChatDeps, runs: RunRegistry, run: Run, record: TurnRecord, input: ReplyInput): void {
   const { userText, tz, now, temporary, thinkMore } = input;
-  let history = input.history;
+  const helpers = deps.helpers?.();
   // A temporary chat leaves no trace, like it leaves no turn.
   const trace = temporary ? null : new TraceRecorder(run.threadId, userText, now);
-  let text = "";
-  let context = "";
-  let timer: NodeJS.Timeout | null = null;
+  const draft = draftWriter(deps, record);
   let searches = 0;
   let timedOut = false;
-  // A hung provider must not hold a reply, or its cost, open forever.
+  let plan: PromptPlan | null = null;
+
   const deadline = setTimeout(() => {
     timedOut = true;
     run.abort.abort();
   }, deps.runTimeoutMs ?? GUARD.replyTimeoutMs);
   deadline.unref();
 
-  // Tokens stay in memory and reach disk on a debounce, so storage never slows the stream.
-  const flushLater = () => {
-    timer ??= setTimeout(() => {
-      timer = null;
-      record.draft(text);
-    }, deps.draftMs ?? DRAFT_DEBOUNCE_MS);
-  };
-  const clearDraftTimer = () => {
-    if (timer) clearTimeout(timer);
-    timer = null;
-  };
-
   const emit = (event: AgentEvent) => {
     if (event.type === "text") {
-      text += event.text;
+      draft.add(event.text);
       trace?.firstText();
-      flushLater();
     }
     if (event.type === "search") {
       searches++;
@@ -164,115 +179,67 @@ function reply(deps: ChatDeps, runs: RunRegistry, run: Run, record: TurnRecord, 
     run.emit(event);
   };
 
-  (async () => {
-    const helpers = deps.helpers?.();
-    const naming =
-      helpers?.title && !temporary && history.length === 0 && !deps.guard?.overBudget()
-        ? // The call itself is traced as "llm · title" with its full request and response.
-          nameChat(deps.store, helpers.title, run.threadId, userText)
-            .then((done) => {
-              deps.guard?.record(done.usage);
-              trace?.smallModel(done.usage);
-              if (done.record) trace?.llmCall(done.record);
-            })
-            .catch((err) => {
-              if (err?.record) trace?.llmCall(err.record);
-            })
-        : null;
-    try {
-      const tools = !temporary ? (deps.tools?.list() ?? []) : [];
-      const measure = () => {
-        const built = buildContext({ store: deps.store, text: userText, temporary, now, tz, threadId: run.threadId, history });
-        return { built, size: measurePrompt({ context: built.context, history, userText, tools, historyTool: !temporary }) };
-      };
-      let plan = measure();
-      const before = plan.size.total;
-      // Before the prompt fills the window, earlier turns are folded into a summary, keeping the reserve free for this reply.
-      if (plan.size.total > compactAt()) {
-        const { fold, keep } = splitForCompaction(history);
-        if (fold.length && !temporary && helpers?.compact && !deps.guard?.overBudget()) {
-          emit({ type: "status", text: "Summarizing earlier messages" });
+  const canUseSmallModel = () => !temporary && !deps.guard?.overBudget();
+
+  const compact: Compact | undefined =
+    helpers?.compact && !temporary
+      ? async (fold, keep) => {
+          if (!canUseSmallModel()) return false;
+          emit({ type: "status", text: STATUS.compacting });
           const work = () => compactChat(deps.store, helpers.compact!, run.threadId, fold, now, run.abort.signal);
           try {
-            const done = trace
-              ? await trace.stepAsync("compact", work, (d) => ({ foldedTurns: fold.length, keptTurns: keep.length, saved: d.saved }))
-              : await work();
-            deps.guard?.record(done.completion.usage);
-            trace?.smallModel(done.completion.usage);
-            if (done.completion.record) trace?.llmCall(done.completion.record);
-            if (done.saved) history = keep;
+            const done = trace ? await trace.stepAsync("compact", work, (d) => ({ foldedTurns: fold.length, keptTurns: keep.length, saved: d.saved })) : await work();
+            countSmallCall(deps, trace, done.completion);
+            return done.saved;
           } catch (err) {
-            if ((err as { record?: LlmCallRecord })?.record) trace?.llmCall((err as { record: LlmCallRecord }).record);
+            const failed = recordOf(err);
+            if (failed) trace?.llmCall(failed);
+            run.abort.signal.throwIfAborted();
+            return false;
           }
-          run.abort.signal.throwIfAborted();
-          plan = measure();
         }
-        // Whatever still does not fit gives way oldest first. Search still reaches those turns.
-        if (plan.size.total > compactAt()) {
-          const room = compactAt() - (plan.size.total - plan.size.history);
-          history = fitHistory(history, Math.max(0, room) * 4);
-          plan = measure();
-        }
-      }
-      const built = plan.built;
-      const size = plan.size;
-      trace?.step("build_prompt", () => built, () => ({ chars: built.context.length, historyTurns: history.length, estTokens: size.total, compactAt: compactAt() }), () => ({
-        kind: "prompt",
-        context: built.context,
-        historyTurns: history.length,
-        budget: { ...size, before, compactAt: compactAt(), window: GUARD.contextWindowTokens, reserve: GUARD.contextReserveTokens },
-      }));
-      context = built.context;
+      : undefined;
+
+  // Runs beside the answer and is capped at a few seconds, so the sidebar can show the title on "done".
+  const naming =
+    helpers?.title && input.history.length === 0 && canUseSmallModel()
+      ? nameChat(deps.store, helpers.title, run.threadId, userText)
+          .then((done) => countSmallCall(deps, trace, done))
+          .catch((err) => {
+            const failed = recordOf(err);
+            if (failed) trace?.llmCall(failed);
+          })
+      : null;
+
+  (async () => {
+    try {
+      plan = await planPrompt({ store: deps.store, threadId: run.threadId, userText, now, tz, temporary, history: input.history, tools: toolsFor(deps, temporary) }, compact);
+      tracePrompt(trace, plan);
       run.abort.signal.throwIfAborted();
 
-      const model = deps.currentModel?.() ?? "unknown";
-      const answer = () => deps.run({
-        history,
+      const result = await deps.run({
+        history: plan.history,
         userText,
-        context,
+        context: plan.context,
         tz,
         emit,
         signal: run.abort.signal,
-        maxSearches: built.maxSearches,
+        maxSearches: plan.maxSearches,
         effort: thinkMore ? "high" : undefined,
-        // A temporary chat gets no history tool, so nothing from the user's past reaches it.
-        onLlmCall: trace ? (record) => trace.llmCall(record) : undefined,
-        searchHistory: temporary
-          ? undefined
-          : (query) => {
-              const started = performance.now();
-              const found = searchHistory(deps.store.turns, query, tz);
-              trace?.history(query, found, Math.round(performance.now() - started));
-              return found;
-            },
-        // Connected tools reach personal data too, so a temporary chat gets none of them either.
-        ...(deps.tools && !temporary && deps.tools.list().length
-          ? {
-              tools: deps.tools.list(),
-              callTool: async (name: string, args: unknown) => {
-                emit({ type: "status", text: `Using ${name.split("__")[0]}` });
-                const started = performance.now();
-                const result = await deps.tools!.call(name, args, run.abort.signal);
-                trace?.tool(name, args, result, Math.round(performance.now() - started));
-                return result;
-              },
-            }
-          : {}),
+        onLlmCall: trace ? (call) => trace.llmCall(call) : undefined,
+        ...chatTools(deps, run, trace, emit, tz, temporary),
       });
-      // Each API request inside the answer is traced on its own as "llm · round N".
-      const result = await answer();
-      clearDraftTimer();
+      draft.stop();
       record.finish({ assistantText: result.text, sources: result.sources, queries: result.queries, status: "ok" });
       if (result.usage) deps.guard?.record(result.usage);
-      // The title call started with the reply and is capped at a few seconds, so the sidebar can show it on "done".
       await naming;
-      const saved = trace ? trace.finish("ok", model, result.usage) : null;
+      const saved = trace?.finish("ok", modelOf(deps), result.usage) ?? null;
       if (saved) deps.store.traces.save(saved);
       run.emit({ type: "done", threadId: run.threadId });
-      if (helpers?.summarize && !temporary && !deps.guard?.overBudget()) {
-        // The summary runs after the reply, so its call is added to the trace that was already saved.
-        const addToTrace = (record?: LlmCallRecord) => {
-          if (trace && saved && record) deps.store.traces.save(trace.late(saved, record));
+      if (helpers?.summarize && canUseSmallModel()) {
+        // Runs after the reply, so its call is added to the trace that was already saved.
+        const addToTrace = (call?: LlmCallRecord) => {
+          if (trace && saved && call) deps.store.traces.save(trace.late(saved, call));
         };
         updateChatSummary(deps.store, helpers.summarize, run.threadId)
           .then((done) => {
@@ -280,20 +247,18 @@ function reply(deps: ChatDeps, runs: RunRegistry, run: Run, record: TurnRecord, 
             deps.guard?.record(done.usage);
             addToTrace(done.record);
           })
-          .catch((err) => addToTrace(err?.record));
+          .catch((err) => addToTrace(recordOf(err)));
       }
     } catch (err) {
-      clearDraftTimer();
+      draft.stop();
       const stopped = run.abort.signal.aborted;
+      const text = draft.text();
       // What already arrived is kept, and the question stays on record either way.
       record.finish({ assistantText: text, sources: [], queries: [], status: stopped ? "interrupted" : "failed" });
       // A reply cut short never reports usage, so what it visibly consumed is estimated.
-      if (text) {
-        const prompt = history.reduce((n, t) => n + t.userText.length + t.assistantText.length, context.length + userText.length);
-        deps.guard?.record({ model: deps.currentModel?.() ?? "unknown", inputTokens: estimateTokens(prompt), outputTokens: estimateTokens(text.length), searches });
-      }
-      if (trace) deps.store.traces.save(trace.finish(timedOut ? "timed_out" : stopped ? "interrupted" : "failed", deps.currentModel?.() ?? "unknown"));
-      if (timedOut) run.emit({ type: "error", text: "This reply took too long and was stopped." });
+      if (text) deps.guard?.record({ model: modelOf(deps), inputTokens: estimatedPrompt(plan, userText), outputTokens: tokensOf(text.length), searches });
+      if (trace) deps.store.traces.save(trace.finish(timedOut ? "timed_out" : stopped ? "interrupted" : "failed", modelOf(deps)));
+      if (timedOut) run.emit({ type: "error", text: MESSAGES.timedOut });
       else if (stopped) run.emit({ type: "stopped" });
       else {
         if (!(err instanceof NoEngineError)) console.error(err);
@@ -304,4 +269,61 @@ function reply(deps: ChatDeps, runs: RunRegistry, run: Run, record: TurnRecord, 
       runs.finish(run);
     }
   })();
+}
+
+/** The reply's text so far. It stays in memory and reaches disk on a debounce, so storage never slows the stream. */
+function draftWriter(deps: ChatDeps, record: TurnRecord) {
+  let text = "";
+  let timer: NodeJS.Timeout | null = null;
+  return {
+    add(chunk: string) {
+      text += chunk;
+      timer ??= setTimeout(() => {
+        timer = null;
+        record.draft(text);
+      }, deps.draftMs ?? DRAFT_DEBOUNCE_MS);
+    },
+    stop() {
+      if (timer) clearTimeout(timer);
+      timer = null;
+    },
+    text: () => text,
+  };
+}
+
+const estimatedPrompt = (plan: PromptPlan | null, userText: string) => plan?.size.total ?? tokensOf(userText.length);
+
+function tracePrompt(trace: TraceRecorder | null, plan: PromptPlan): void {
+  trace?.step(
+    "build_prompt",
+    () => plan,
+    () => ({ chars: plan.context.length, historyTurns: plan.history.length, estTokens: plan.size.total, compactAt: compactAt() }),
+    () => ({ kind: "prompt", context: plan.context, historyTurns: plan.history.length, budget: promptBudget(plan) }),
+  );
+}
+
+/** The history tool and connected tools for one reply, each traced as it runs. A temporary chat gets neither. */
+function chatTools(deps: ChatDeps, run: Run, trace: TraceRecorder | null, emit: (event: AgentEvent) => void, tz: string, temporary: boolean): Partial<TurnOptions> {
+  if (temporary) return {};
+  const tools = toolsFor(deps, temporary);
+  return {
+    searchHistory: (query) => {
+      const started = performance.now();
+      const found = searchHistory(deps.store.turns, query, tz);
+      trace?.history(query, found, elapsedMs(started));
+      return found;
+    },
+    ...(tools.length && deps.tools
+      ? {
+          tools,
+          callTool: async (name: string, args: unknown) => {
+            emit({ type: "status", text: STATUS.usingTool(name) });
+            const started = performance.now();
+            const result = await deps.tools!.call(name, args, run.abort.signal);
+            trace?.tool(name, args, result, elapsedMs(started));
+            return result;
+          },
+        }
+      : {}),
+  };
 }

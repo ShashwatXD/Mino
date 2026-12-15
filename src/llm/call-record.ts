@@ -68,14 +68,12 @@ const json = (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v, null
 function partText(p: any): string {
   if (p == null) return "";
   if (typeof p === "string") return p;
-  // Gemini parts
   if (typeof p.text === "string") return p.thought ? `[thinking]\n${p.text}` : p.text;
   if (p.functionCall) return `→ calls ${p.functionCall.name}(${JSON.stringify(p.functionCall.args ?? {})})`;
   if (p.functionResponse) return `← result of ${p.functionResponse.name}:\n${json(p.functionResponse.response?.output ?? p.functionResponse.response)}`;
   if (p.toolCall) return `[built-in ${p.toolCall.toolType ?? "tool"}: ${JSON.stringify(p.toolCall.args ?? {})}]`;
   if (p.toolResponse) return `[built-in tool result]`;
   if (p.thoughtSignature && Object.keys(p).length === 1) return "";
-  // Anthropic blocks
   switch (p.type) {
     case "thinking":
       return `[thinking]\n${p.thinking ?? ""}`;
@@ -106,7 +104,6 @@ export function readableMessages(items: unknown[]): ReadableMessage[] {
       const content = typeof raw.content === "string" ? raw.content : Array.isArray(raw.content) ? raw.content.map(partText).filter(Boolean).join("\n\n") : json(raw.content);
       return { role: raw.role, content };
     }
-    // OpenAI items that are not messages
     switch (raw?.type) {
       case "function_call":
         return { role: "assistant", content: `→ calls ${raw.name}(${raw.arguments ?? "{}"})` };

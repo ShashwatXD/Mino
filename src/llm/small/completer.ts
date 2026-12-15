@@ -4,7 +4,8 @@ import OpenAI from "openai";
 import type { Provider } from "../../config/config.ts";
 import { GUARD } from "../../config/guardrails.ts";
 import { errorText, type LlmCallRecord, snapshot } from "../call-record.ts";
-import type { Usage } from "../types.ts";
+import { elapsedMs } from "../../text/time.ts";
+import { emptyUsage, type Usage } from "../types.ts";
 
 /** Small-model calls return plain text. None is ever given a tool. */
 export interface Completion {
@@ -31,23 +32,24 @@ export function completer(provider: Provider, apiKey: string, model: string, pur
       startedAt: sentAt,
       request: { system, messages: [{ role: "user", content: prompt }], tools: [], settings: { maxOutputTokens: limit } },
     };
+    const response = (text: string) => ({ text, thoughts: "", toolCalls: [], stopReason: null, webQueries: [], sources: [] });
     try {
-      const { text, usage, request, response } = await call(system, prompt, signal, limit);
+      const { text, usage, request, response: raw } = await call(system, prompt, signal, limit);
       const record: LlmCallRecord = {
         ...base,
-        durationMs: Math.round(performance.now() - sentAt),
-        response: { text, thoughts: "", toolCalls: [], stopReason: null, webQueries: [], sources: [] },
+        durationMs: elapsedMs(sentAt),
+        response: response(text),
         usage,
-        raw: { request: snapshot(request), response: snapshot(response) },
+        raw: { request: snapshot(request), response: snapshot(raw) },
       };
       return { text, usage, record };
     } catch (err) {
       // The caller sees the error; the record rides on it so a failed call still shows on the traces page.
       const record: LlmCallRecord = {
         ...base,
-        durationMs: Math.round(performance.now() - sentAt),
-        response: { text: "", thoughts: "", toolCalls: [], stopReason: null, webQueries: [], sources: [] },
-        usage: { model, inputTokens: 0, outputTokens: 0, searches: 0 },
+        durationMs: elapsedMs(sentAt),
+        response: response(""),
+        usage: emptyUsage(model),
         raw: { request: null, response: null },
         error: errorText(err),
       };

@@ -24,7 +24,6 @@ interface TraceView {
   webSearches: number; historyCalls: number; llmCalls?: number; toolCalls?: number; costUsd: number; spans?: SpanView[];
 }
 
-// ---- Small helpers ---------------------------------------------------------
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string): T => document.getElementById(id) as T;
 const make = <K extends keyof HTMLElementTagNameMap>(tag: K, className?: string, text?: string): HTMLElementTagNameMap[K] => {
@@ -48,7 +47,6 @@ const median = (values: number[]) => {
   return sorted[Math.floor(sorted.length / 2)];
 };
 
-// ---- Formats ---------------------------------------------------------------
 
 type Format = "json" | "xml" | "markdown" | "text";
 
@@ -141,7 +139,6 @@ function copyButton(label: string, value: unknown): HTMLElement {
   return button;
 }
 
-// ---- Span kinds ------------------------------------------------------------
 
 type Kind = "prompt" | "llm" | "small" | "tool" | "history" | "web" | "compact" | "step";
 const KIND_LABEL: Record<Kind, string> = { prompt: "PROMPT", llm: "LLM", small: "LLM·S", tool: "TOOL", history: "MEMORY", web: "WEB", compact: "COMPACT", step: "STEP" };
@@ -185,7 +182,6 @@ function spanHint(span: SpanView): string {
   return Object.entries(a).slice(0, 3).map(([key, v]) => `${key}: ${v}`).join(" · ");
 }
 
-// ---- What a request is made of ---------------------------------------------
 
 type Part = "system" | "tools" | "context" | "history" | "message" | "calls" | "results";
 const PART_LABEL: Record<Part, string> = {
@@ -284,7 +280,6 @@ function composition(rows: { part: Part; tokens: number; chars?: number; formats
   return box;
 }
 
-// ---- Inspector tabs --------------------------------------------------------
 
 function tabs(entries: [string, () => HTMLElement[]][]): HTMLElement {
   const box = make("div", "tabs");
@@ -481,7 +476,6 @@ function inspector(span: SpanView, trace: TraceView): HTMLElement[] {
   return body;
 }
 
-// ---- Page ------------------------------------------------------------------
 
 function renderSummary(traces: TraceView[]): void {
   const firsts = traces.flatMap((t) => (t.firstTokenMs === null ? [] : [t.firstTokenMs]));

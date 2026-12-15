@@ -65,6 +65,9 @@ export function formatStamp(tz: string, at: number): string {
   }).format(new Date(at));
 }
 
+/** Whole milliseconds since a performance.now() reading. */
+export const elapsedMs = (start: number) => Math.round(performance.now() - start);
+
 export function safeTimeZone(tz: unknown): string {
   if (typeof tz === "string" && tz.length > 0) {
     try {

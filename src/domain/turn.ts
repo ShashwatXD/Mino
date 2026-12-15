@@ -27,6 +27,14 @@ export interface ChatListItem {
 
 export type TurnStatus = "ok" | "streaming" | "interrupted" | "failed";
 
+/** Turns whose answer is final, whole or stopped. Only these are replayed, summarized or searched as history. */
+export const SETTLED_STATUSES = ["ok", "interrupted"] as const satisfies readonly TurnStatus[];
+
+export const isSettled = (turn: { status: TurnStatus }) => (SETTLED_STATUSES as readonly TurnStatus[]).includes(turn.status);
+
+/** The same rule as a SQL condition on the turns table. */
+export const SETTLED_SQL = `status IN (${SETTLED_STATUSES.map((s) => `'${s}'`).join(", ")})`;
+
 export interface Turn {
   id: number;
   threadId: string;
