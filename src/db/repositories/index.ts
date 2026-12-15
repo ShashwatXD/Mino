@@ -1,4 +1,5 @@
 import { openDatabase } from "../database.ts";
+import { CompactionRepository } from "./compactions.ts";
 import { FactRepository } from "./facts.ts";
 import { SummaryRepository } from "./summaries.ts";
 import { ThreadRepository } from "./threads.ts";
@@ -10,6 +11,7 @@ export interface Repositories {
   turns: TurnRepository;
   threads: ThreadRepository;
   summaries: SummaryRepository;
+  compactions: CompactionRepository;
   facts: FactRepository;
   usage: UsageRepository;
   traces: TraceRepository;
@@ -23,6 +25,7 @@ export function createRepositories(path: string): Repositories {
     turns: new TurnRepository(db),
     threads: new ThreadRepository(db),
     summaries: new SummaryRepository(db),
+    compactions: new CompactionRepository(db),
     facts: new FactRepository(db),
     usage: new UsageRepository(db),
     traces: new TraceRepository(db),

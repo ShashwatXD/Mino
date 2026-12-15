@@ -134,6 +134,19 @@ export class TurnRepository {
     return rows.map(toTurn);
   }
 
+  /** The newest settled turns after a turn id, oldest first: a chat since its last compaction. */
+  since(threadId: string, afterId: number, limit: number): Turn[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM turns WHERE thread_id = ? AND id > ? AND status IN ('ok', 'interrupted') ORDER BY id DESC LIMIT ?`)
+      .all(threadId, afterId, limit) as Row[];
+    return rows.reverse().map(toTurn);
+  }
+
+  countSince(threadId: string, afterId: number): number {
+    const row = this.db.prepare(`SELECT COUNT(*) AS n FROM turns WHERE thread_id = ? AND id > ? AND status IN ('ok', 'interrupted')`).get(threadId, afterId) as { n: number };
+    return row.n;
+  }
+
   count(threadId: string): number {
     const row = this.db.prepare(`SELECT COUNT(*) AS n FROM turns WHERE thread_id = ? AND status IN ('ok', 'interrupted')`).get(threadId) as { n: number };
     return row.n;

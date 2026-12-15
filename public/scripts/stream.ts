@@ -130,6 +130,7 @@ function finish(s: Stream, outcome: "ok" | "stopped" | "failed", message?: strin
     }
   }
   setBusy(false);
+  refreshContext();
   if (!s.temporary) {
     channel?.postMessage({ threadId: s.threadId });
     refreshChats();
@@ -297,5 +298,6 @@ async function loadThread(id: string, attempt = 0): Promise<void> {
     const s = beginStream(view, id, live.userText);
     follow(s, res && res.ok && res.status !== 204 ? res : null);
   }
+  refreshContext();
   toBottom();
 }

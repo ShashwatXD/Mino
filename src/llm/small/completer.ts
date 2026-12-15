@@ -16,21 +16,23 @@ export interface Completion {
 
 type Complete = (system: string, prompt: string, signal: AbortSignal) => Promise<Completion>;
 
-type Call = (system: string, prompt: string, signal: AbortSignal) => Promise<{ text: string; usage: Usage; request: unknown; response: unknown }>;
+type Call = (system: string, prompt: string, signal: AbortSignal, maxTokens: number) => Promise<{ text: string; usage: Usage; request: unknown; response: unknown }>;
 
-export function completer(provider: Provider, apiKey: string, model: string, purpose: LlmCallRecord["purpose"] = "summary"): Complete {
+/** maxTokens is read on each call, so a limit changed at runtime applies at once. */
+export function completer(provider: Provider, apiKey: string, model: string, purpose: LlmCallRecord["purpose"] = "summary", maxTokens = () => GUARD.smallModelMaxTokens): Complete {
   const call = providerCall(provider, apiKey, model);
   return async (system, prompt, signal) => {
     const sentAt = performance.now();
+    const limit = maxTokens();
     const base = {
       purpose,
       provider,
       model,
       startedAt: sentAt,
-      request: { system, messages: [{ role: "user", content: prompt }], tools: [], settings: { maxOutputTokens: GUARD.smallModelMaxTokens } },
+      request: { system, messages: [{ role: "user", content: prompt }], tools: [], settings: { maxOutputTokens: limit } },
     };
     try {
-      const { text, usage, request, response } = await call(system, prompt, signal);
+      const { text, usage, request, response } = await call(system, prompt, signal, limit);
       const record: LlmCallRecord = {
         ...base,
         durationMs: Math.round(performance.now() - sentAt),
@@ -58,13 +60,13 @@ export function completer(provider: Provider, apiKey: string, model: string, pur
 function providerCall(provider: Provider, apiKey: string, model: string): Call {
   if (provider === "gemini") {
     const client = new GoogleGenAI({ apiKey });
-    return async (system, prompt, signal) => {
+    return async (system, prompt, signal, maxTokens) => {
       const request = {
         model,
         contents: prompt,
         config: {
           systemInstruction: system,
-          maxOutputTokens: GUARD.smallModelMaxTokens,
+          maxOutputTokens: maxTokens,
           abortSignal: signal,
         },
       };
@@ -80,10 +82,10 @@ function providerCall(provider: Provider, apiKey: string, model: string): Call {
   }
   if (provider === "anthropic") {
     const client = new Anthropic({ apiKey });
-    return async (system, prompt, signal) => {
+    return async (system, prompt, signal, maxTokens) => {
       const request = {
         model,
-        max_tokens: GUARD.smallModelMaxTokens,
+        max_tokens: maxTokens,
         system,
         output_config: { effort: "low" as const },
         messages: [{ role: "user" as const, content: prompt }],
@@ -99,12 +101,12 @@ function providerCall(provider: Provider, apiKey: string, model: string): Call {
     };
   }
   const client = new OpenAI({ apiKey });
-  return async (system, prompt, signal) => {
+  return async (system, prompt, signal, maxTokens) => {
     const request = {
       model,
       instructions: system,
       input: prompt,
-      max_output_tokens: GUARD.smallModelMaxTokens,
+      max_output_tokens: maxTokens,
     };
     const response = await client.responses.create(request, { signal });
     return {

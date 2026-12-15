@@ -24,7 +24,7 @@ Open http://localhost:3000. Every reply is traced step by step at http://localho
 
 | What | How | Latest |
 | --- | --- | --- |
-| Unit and integration tests | `npm test`, with fake model clients and in-memory SQLite | 151 passing |
+| Unit and integration tests | `npm test`, with fake model clients and in-memory SQLite | 175 passing |
 | Live evals | `npm run eval`: the real app on a fresh SQLite database with seeded past chats, a real model and live web search | 10 / 10 on Gemini 3.8 Flash, median 7.5 s to first text, $0.23 a run |
 | Types | `npm run typecheck`, strict on the server and the page scripts | Clean |
 

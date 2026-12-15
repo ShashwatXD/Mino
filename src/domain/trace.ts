@@ -14,7 +14,13 @@ export type SpanDetail =
   | ({ kind: "llm"; costUsd: number } & Omit<import("../llm/call-record.ts").LlmCallRecord, "startedAt">)
   | { kind: "tool"; server: string; tool: string; arguments: unknown; result: string }
   | { kind: "history"; query: Record<string, unknown>; result: string }
-  | { kind: "prompt"; context: string; historyTurns: number }
+  | {
+      kind: "prompt";
+      context: string;
+      historyTurns: number;
+      /** Estimated tokens of the first request, by part, against the window. */
+      budget?: { system: number; tools: number; context: number; history: number; message: number; total: number; before: number; compactAt: number; window: number; reserve: number };
+    }
   | { kind: "web_search"; query: string };
 
 /** Everything one reply did, for the traces page and the eval report. */

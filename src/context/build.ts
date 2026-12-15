@@ -27,8 +27,10 @@ export function buildContext(options: BuildOptions): BuiltContext {
   const { store, now, tz, threadId, history, text, temporary } = options;
   const maxSearches = RECHECK.test(text) ? GUARD.maxWebSearchesRecheck : GUARD.maxWebSearches;
   if (temporary) return { context: renderContext(now, tz), maxSearches };
-  // Older turns of a long chat fall out of the replayed history, so their summary stands in.
-  const chatSummary = store.turns.count(threadId) > history.length ? store.summaries.get(threadId)?.text ?? null : null;
+  // A compacted chat carries its compacted summary. Turns left out for any other reason have the running summary stand in.
+  const compaction = store.compactions.get(threadId);
+  const dropped = store.turns.countSince(threadId, compaction?.throughTurnId ?? 0) > history.length;
+  const chatSummary = compaction?.text ?? (dropped ? store.summaries.get(threadId)?.text ?? null : null);
   const layers = { recentChats: store.threads.recent(GUARD.recentChats, threadId), chatSummary };
   return { context: renderContext(now, tz, store.facts.list(), layers), maxSearches };
 }

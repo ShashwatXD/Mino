@@ -4,6 +4,7 @@ import { z } from "zod";
 import { DEFAULT_MODELS, KeySchema, MODEL_PATTERNS, PROVIDERS, providerOfKey, type AppConfig, type Provider } from "../config/config.ts";
 import { createEngine } from "../llm/index.ts";
 import { listModels as realListModels } from "../llm/models.ts";
+import { createCompactor } from "../llm/small/compact.ts";
 import { createSummarizer } from "../llm/small/summarize.ts";
 import { createTitler } from "../llm/small/title.ts";
 import type { Helpers } from "../llm/small/index.ts";
@@ -104,6 +105,7 @@ export class SettingsManager {
         id,
         value: {
           summarize: createSummarizer(active.provider, apiKey, small),
+          compact: createCompactor(active.provider, apiKey, small),
           title: createTitler(active.provider, apiKey, small),
         },
       };

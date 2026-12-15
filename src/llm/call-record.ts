@@ -2,7 +2,7 @@ import type { Usage } from "./types.ts";
 
 /** One request to a model and what came back, recorded for the traces page. Every engine fills the same shape. */
 export interface LlmCallRecord {
-  purpose: "answer" | "title" | "summary";
+  purpose: "answer" | "title" | "summary" | "compact";
   /** Round of the answer loop, starting at 1. Each round is one API request. */
   round?: number;
   provider: string;

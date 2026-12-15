@@ -2,7 +2,7 @@
  * Every limit Mino enforces, in one place, each with the reason it exists.
  *
  * Each one can be changed from .env without touching code: GUARD_ plus the name in capitals,
- * e.g. GUARD_MAX_ROUNDS=3 or GUARD_HISTORY_CHARS=2000. Shrinking them is the easy way to test
+ * e.g. GUARD_MAX_ROUNDS=3 or GUARD_CONTEXT_WINDOW_TOKENS=8000. Shrinking them is the easy way to test
  * what happens at a limit. The three spending limits keep the names they have always had in .env.
  *
  * Code reads the live values from GUARD at the moment it needs them, so main.ts applies .env
@@ -45,11 +45,19 @@ const SPECS = {
   pastAnswerChars: limit(6_000, 200, 100_000, "Longest past answer shown in a search result before it is shortened."),
 
   // ---- What every prompt carries -----------------------------------------
-  historyTurns: limit(20, 1, 200, "Newest turns of this chat read from the database before fitting them to the budget."),
-  historyChars: limit(30_000, 500, 500_000, "Characters of this chat sent word for word; older turns live on in the summary and in search."),
+  historyTurns: limit(300, 1, 5000, "Newest turns since the last compaction read from the database; the context window, not this, normally decides what is sent."),
   recentChats: limit(15, 0, 100, "Other chats listed in the prompt, so the model knows what exists before searching."),
   summaryChars: limit(700, 50, 10_000, "Characters per chat summary in the prompt."),
   maxFacts: limit(30, 0, 500, "Saved facts about the user (name, city, work) sent with every message."),
+
+  // ---- Context window ----------------------------------------------------
+  contextWindowTokens: limit(64_000, 4_000, 2_000_000, "Mino's own window for one prompt, far below any model's limit, so long chats stay fast and cheap."),
+  contextReserveTokens: limit(16_000, 1_000, 1_000_000, "Part of the window kept free for tool results, web results, thinking and the answer. A chat is compacted once its prompt reaches the rest."),
+  compactKeepTokens: limit(8_000, 0, 1_000_000, "Newest turns kept word for word when a chat is compacted, so the conversation carries on naturally."),
+  compactSummaryChars: limit(4_000, 200, 50_000, "Characters of the compacted summary of earlier turns sent with every message of that chat."),
+  compactInputChars: limit(200_000, 2_000, 2_000_000, "Characters of earlier turns the small model reads to compact a chat; the oldest are cut first."),
+  compactMaxTokens: limit(2_048, 256, 16_000, "Output tokens for a compacted summary: 400 words is under 700, the rest leaves room for a model that thinks first."),
+  compactTimeoutMs: limit(30_000, 1_000, 300_000, "A compaction that takes longer is dropped, and the oldest turns are left out instead (search still reaches them)."),
 
   // ---- Small model (titles and summaries) --------------------------------
   smallModelMaxTokens: limit(1024, 64, 8000, "Output tokens for a title or summary; both are a few words."),

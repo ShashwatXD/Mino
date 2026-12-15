@@ -1,9 +1,8 @@
-import { GUARD } from "../config/guardrails.ts";
 import type { Turn } from "../domain/turn.ts";
 
 
-/** Keeps the newest turns that fit. Older ones are not lost, because search can still reach them. */
-export function fitHistory(turns: Turn[], budget = GUARD.historyChars): Turn[] {
+/** Keeps the newest turns that fit in a budget of characters. Older ones are not lost, because search can still reach them. */
+export function fitHistory(turns: Turn[], budget: number): Turn[] {
   const kept: Turn[] = [];
   let used = 0;
   for (const turn of [...turns].reverse()) {

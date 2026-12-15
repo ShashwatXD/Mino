@@ -55,7 +55,12 @@ function renderFacts(facts: Fact[], tz: string): string[] {
 function renderSummaries(layers: ContextLayers, tz: string): string[] {
   const lines: string[] = [];
   if (layers.chatSummary) {
-    lines.push("<chat_history_summary>", escapeXml(layers.chatSummary.slice(0, GUARD.summaryChars)), "</chat_history_summary>");
+    lines.push(
+      "Earlier turns of this chat, summarized. The newest turns are above in full, and search_history finds the exact words of earlier ones:",
+      "<chat_history_summary>",
+      escapeXml(layers.chatSummary.slice(0, GUARD.compactSummaryChars)),
+      "</chat_history_summary>",
+    );
   }
   if (layers.recentChats.length > 0) {
     lines.push(

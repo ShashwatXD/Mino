@@ -4,7 +4,7 @@ import type { SettingsManager } from "../services/settings.ts";
 import { TemporaryChats } from "../services/temporary-chats.ts";
 import { RunRegistry } from "../streaming/runs.ts";
 import { isLocalRequest } from "./request.ts";
-import { handleChat, handleStop, handleStream } from "./routes/chat.ts";
+import { handleChat, handleContext, handleStop, handleStream } from "./routes/chat.ts";
 import { handleSettings } from "./routes/settings.ts";
 import { changeThread, getThread, listThreads } from "./routes/threads.ts";
 import { getTrace, listTraces } from "./routes/traces.ts";
@@ -32,6 +32,7 @@ export function createApp(deps: AppDeps): RequestListener {
     else if (route === "POST /api/chat") handleChat(req, res, deps, runs, temporaryChats).catch(fail(res));
     else if (route === "POST /api/stop") handleStop(req, res, runs).catch(fail(res));
     else if (route === "GET /api/stream") handleStream(res, url, runs);
+    else if (route === "GET /api/context") handleContext(res, url, deps, temporaryChats);
     else if (route === "GET /api/threads") listThreads(res, deps.store);
     else if (route === "GET /api/thread") getThread(res, url, deps.store);
     else if (route === "GET /api/traces") listTraces(res, deps.store);

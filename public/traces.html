@@ -17,11 +17,17 @@
   <a class="ghost mono" href="/">Back to chat</a>
 </header>
 <main class="traces">
-  <h1>Traces</h1>
-  <p class="aside">Every saved reply, step by step: building the prompt, each model call, history lookup, web search and connected tool. Open a step for its full request and response. Temporary chats leave no trace.</p>
-  <div class="trace-summary" id="summary"></div>
-  <div class="trace-table"><table id="list"></table></div>
-  <section class="trace-detail" id="detail" hidden></section>
+  <div class="tr-top">
+    <div>
+      <h1>Traces</h1>
+      <p class="aside">Every saved reply as a waterfall of steps. Pick a step to see exactly what entered the context window, in what format, and what came back. Temporary chats leave no trace.</p>
+    </div>
+    <div class="tr-summary" id="summary"></div>
+  </div>
+  <div class="tr-shell">
+    <nav class="tr-list" id="list" aria-label="Replies"></nav>
+    <section class="trace-detail" id="detail" hidden></section>
+  </div>
 </main>
 <script type="module" src="/js/traces.js"></script>
 </body>

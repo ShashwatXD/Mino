@@ -82,6 +82,7 @@ function syncTemporary() {
 function showEmpty() {
   lastDay = null;
   syncTemporary();
+  refreshContextSoon();
   messages.replaceChildren();
   const hero = el("section", configured ? "hero centered" : "hero compact");
   const title = el("h1");

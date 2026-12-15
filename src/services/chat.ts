@@ -2,8 +2,10 @@ import { randomUUID } from "node:crypto";
 import type { ChatRequest } from "../config/config.ts";
 import { GUARD } from "../config/guardrails.ts";
 import { buildContext } from "../context/build.ts";
+import { compactChat } from "../context/compact.ts";
 import { updateChatSummary } from "../context/summary.ts";
 import { nameChat } from "../context/title.ts";
+import { compactAt, measurePrompt, splitForCompaction } from "../context/window.ts";
 import type { Repositories } from "../db/repositories/index.ts";
 import type { Source, Turn, TurnStatus } from "../domain/turn.ts";
 import type { Helpers } from "../llm/small/index.ts";
@@ -63,7 +65,7 @@ export function startChat(deps: ChatDeps, runs: RunRegistry, temporaryChats: Tem
   const settled = (t: Turn) => t.status === "ok" || t.status === "interrupted";
 
   if (temporary) {
-    const history = fitHistory(temporaryChats.turns(threadId, now).filter(settled));
+    const history = temporaryChats.turns(threadId, now).filter(settled);
     const record: TurnRecord = {
       draft: () => {},
       finish: (result) => {
@@ -75,7 +77,7 @@ export function startChat(deps: ChatDeps, runs: RunRegistry, temporaryChats: Tem
   }
 
   for (const fact of extractFacts(userText)) deps.store.facts.save(fact.key, fact.value, now);
-  const history = fitHistory(deps.store.turns.ofThread(threadId, GUARD.historyTurns).filter(settled));
+  const history = chatSince(deps.store, threadId);
   const turnId = deps.store.turns.begin(threadId, now, userText);
   const record: TurnRecord = {
     draft: (text) => deps.store.turns.updateDraft(turnId, text),
@@ -85,8 +87,44 @@ export function startChat(deps: ChatDeps, runs: RunRegistry, temporaryChats: Tem
   return { run };
 }
 
+/** What a saved chat sends word for word: every settled turn since its last compaction. */
+function chatSince(store: Repositories, threadId: string): Turn[] {
+  return store.turns.since(threadId, store.compactions.get(threadId)?.throughTurnId ?? 0, GUARD.historyTurns);
+}
+
+/** How full a chat's context is: the estimated first request of its next reply, before the message is typed. */
+export interface ContextUsage {
+  usedTokens: number;
+  compactAtTokens: number;
+  windowTokens: number;
+  reserveTokens: number;
+  parts: { system: number; tools: number; context: number; history: number };
+  turns: number;
+  compactions: number;
+}
+
+export function contextUsage(deps: ChatDeps, temporaryChats: TemporaryChats, input: { threadId: string | null; temporary: boolean; tz: string }): ContextUsage {
+  const now = (deps.now ?? Date.now)();
+  const tz = safeTimeZone(input.tz);
+  const threadId = input.threadId ?? "";
+  const settled = (t: Turn) => t.status === "ok" || t.status === "interrupted";
+  const history = !input.threadId ? [] : input.temporary ? temporaryChats.turns(threadId, now).filter(settled) : chatSince(deps.store, threadId);
+  const { context } = buildContext({ store: deps.store, text: "", temporary: input.temporary, now, tz, threadId, history });
+  const size = measurePrompt({ context, history, userText: "", tools: input.temporary ? [] : (deps.tools?.list() ?? []), historyTool: !input.temporary });
+  return {
+    usedTokens: size.total,
+    compactAtTokens: compactAt(),
+    windowTokens: GUARD.contextWindowTokens,
+    reserveTokens: GUARD.contextReserveTokens,
+    parts: { system: size.system, tools: size.tools, context: size.context, history: size.history },
+    turns: history.length,
+    compactions: input.temporary || !input.threadId ? 0 : (deps.store.compactions.get(threadId)?.count ?? 0),
+  };
+}
+
 function reply(deps: ChatDeps, runs: RunRegistry, run: Run, record: TurnRecord, input: { history: Turn[]; userText: string; tz: string; now: number; temporary: boolean; thinkMore: boolean }): void {
-  const { history, userText, tz, now, temporary, thinkMore } = input;
+  const { userText, tz, now, temporary, thinkMore } = input;
+  let history = input.history;
   // A temporary chat leaves no trace, like it leaves no turn.
   const trace = temporary ? null : new TraceRecorder(run.threadId, userText, now);
   let text = "";
@@ -142,10 +180,48 @@ function reply(deps: ChatDeps, runs: RunRegistry, run: Run, record: TurnRecord, 
             })
         : null;
     try {
-      const build = () => buildContext({ store: deps.store, text: userText, temporary, now, tz, threadId: run.threadId, history });
-      const built = trace
-        ? trace.step("build_prompt", build, (b) => ({ chars: b.context.length, historyTurns: history.length }), (b) => ({ kind: "prompt", context: b.context, historyTurns: history.length }))
-        : build();
+      const tools = !temporary ? (deps.tools?.list() ?? []) : [];
+      const measure = () => {
+        const built = buildContext({ store: deps.store, text: userText, temporary, now, tz, threadId: run.threadId, history });
+        return { built, size: measurePrompt({ context: built.context, history, userText, tools, historyTool: !temporary }) };
+      };
+      let plan = measure();
+      const before = plan.size.total;
+      // Before the prompt fills the window, earlier turns are folded into a summary, keeping the reserve free for this reply.
+      if (plan.size.total > compactAt()) {
+        const { fold, keep } = splitForCompaction(history);
+        if (fold.length && !temporary && helpers?.compact && !deps.guard?.overBudget()) {
+          emit({ type: "status", text: "Summarizing earlier messages" });
+          const work = () => compactChat(deps.store, helpers.compact!, run.threadId, fold, now, run.abort.signal);
+          try {
+            const done = trace
+              ? await trace.stepAsync("compact", work, (d) => ({ foldedTurns: fold.length, keptTurns: keep.length, saved: d.saved }))
+              : await work();
+            deps.guard?.record(done.completion.usage);
+            trace?.smallModel(done.completion.usage);
+            if (done.completion.record) trace?.llmCall(done.completion.record);
+            if (done.saved) history = keep;
+          } catch (err) {
+            if ((err as { record?: LlmCallRecord })?.record) trace?.llmCall((err as { record: LlmCallRecord }).record);
+          }
+          run.abort.signal.throwIfAborted();
+          plan = measure();
+        }
+        // Whatever still does not fit gives way oldest first. Search still reaches those turns.
+        if (plan.size.total > compactAt()) {
+          const room = compactAt() - (plan.size.total - plan.size.history);
+          history = fitHistory(history, Math.max(0, room) * 4);
+          plan = measure();
+        }
+      }
+      const built = plan.built;
+      const size = plan.size;
+      trace?.step("build_prompt", () => built, () => ({ chars: built.context.length, historyTurns: history.length, estTokens: size.total, compactAt: compactAt() }), () => ({
+        kind: "prompt",
+        context: built.context,
+        historyTurns: history.length,
+        budget: { ...size, before, compactAt: compactAt(), window: GUARD.contextWindowTokens, reserve: GUARD.contextReserveTokens },
+      }));
       context = built.context;
       run.abort.signal.throwIfAborted();
 

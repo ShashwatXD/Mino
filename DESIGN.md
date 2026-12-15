@@ -40,8 +40,10 @@ flowchart TB
 | Time | Current time and the user's time zone | — |
 | Facts | What the user stated: name, city, work, diet | 30 facts |
 | Recent chats | One summary per chat, or its title | 15 chats, 700 chars each |
-| This chat | Newest turns in full, older ones as a summary | 30,000 chars |
+| This chat | Turns since the last compaction in full, earlier ones as a compacted summary | Compacted at 48k of a 64k-token window |
 | `search_history` | Exact past turns by date, topic with typos, grep or regex, or inside one chat, with dates and sources | 4 lookups a reply, 8 turns or 12,000 chars per result |
+
+**Context window.** Mino estimates each prompt at four characters a token: system prompt, tool definitions, context and this chat's turns. When that passes the window minus a reserve (64k − 16k), the small model folds the older turns, and any earlier compaction, into one summary before the reply. The newest 8k tokens of turns stay word for word, and `search_history` still finds every folded turn's exact words. If compaction fails, the oldest turns are left out instead. A ring beside the composer shows how full the chat is, and `/traces` shows each request split by part.
 
 The overview tells the model what exists. The tool returns what was actually said, with its date, like `rg` (ripgrep) over the chat log. Filters combine, and every result says how many turns matched, so the model can widen the search, narrow it, or read the next page. The always-on layers follow [ChatGPT's reported design](https://llmrefs.com/blog/reverse-engineering-chatgpt-memory) and summarizing older turns follows [LobeHub](https://github.com/lobehub/lobe-chat). Exact, dated recall is Mino's own, because a summary cannot quote what you asked on a given day.
 
@@ -66,7 +68,7 @@ The overview tells the model what exists. The tool returns what was actually sai
 - **A reply belongs to the server, not the tab.** Refresh, switch tabs or lose the network, and the answer resumes without repeating a word.
 - **Spending has hard edges.** Every reply has output, web search, history lookup and time caps. A daily budget stops requests before any model is called.
 
-The code is layered: `http` → `services` → `context` → `memory` · `llm` → `db/repositories`. Each layer imports only those below it. The page's scripts are strict TypeScript too; Node strips their types on request, so there is still no build step. 151 tests cover history search, the tool loop on all three engines, temporary chats, traces, streaming and spending. Every reply is traced at `/traces`, and `npm run eval` writes the [eval report](evals/REPORT.md).
+The code is layered: `http` → `services` → `context` → `memory` · `llm` → `db/repositories`. Each layer imports only those below it. The page's scripts are strict TypeScript too; Node strips their types on request, so there is still no build step. 175 tests cover history search, compaction, the tool loop on all three engines, temporary chats, traces, streaming and spending. Every reply is traced at `/traces`, and `npm run eval` writes the [eval report](evals/REPORT.md).
 
 ## How it scales
 
